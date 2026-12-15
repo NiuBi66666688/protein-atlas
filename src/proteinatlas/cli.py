@@ -28,11 +28,13 @@ def cmd_fetch(args) -> int:
     for a in assays:
         try:
             data.fetch_assay(a["id"], args.cache)
-        except Exception as exc:                      # network or 404
+        except data.DataUnavailable as exc:           # no cache and no network
             print(f"[warn] {a['id']}: {exc}", file=sys.stderr)
             missing += 1
     print(f"fetched {len(assays) - missing}/{len(assays)} assays into {args.cache}")
     print(f"reference rows: {len(ref)}")
+    if missing == len(assays):
+        return 4
     return 0 if missing == 0 else 3
 
 
@@ -52,7 +54,7 @@ def cmd_map(args) -> int:
     scorer = ESMMaskedMarginal(args.model_dir, device=args.device)
     scored_dir = Path(args.scored_dir)
     scored_dir.mkdir(parents=True, exist_ok=True)
-    scored, seq_lens = {}, {}
+    scored, seq_lens, diag = {}, {}, {}
     for assay_id, seq in seq_by_id.items():
         cached = scored_dir / f"{assay_id}.csv"
         if cached.exists() and cached.stat().st_size > 1000:
@@ -65,7 +67,11 @@ def cmd_map(args) -> int:
             print(f"[warn] {assay_id}: csv missing, skipped", file=sys.stderr)
             continue
         df = data.load_assay(csv_path)
-        scores = scorer.score(seq, df["mutant"].tolist())
+        if hasattr(scorer, "score_with_stats"):
+            scores, st = scorer.score_with_stats(seq, df["mutant"].tolist())
+        else:
+            scores, st = scorer.score(seq, df["mutant"].tolist()), {}
+        diag[assay_id] = st
         keep = np.isfinite(scores)
         df = df.loc[keep].assign(score_esm=scores[keep])
         if len(df) == 0:
@@ -77,18 +83,50 @@ def cmd_map(args) -> int:
         print(f"{assay_id:45s} n={len(df):6d} len={len(seq):5d}", flush=True)
 
     cells = build_map(scored, seq_lens)
+    totals = {}
+    for st in diag.values():
+        for k, v in st.items():
+            totals[k] = totals.get(k, 0) + v
     _write_json(args.out, {"model": args.model_name, "by": "order",
-                           "n_assays": len(scored), "cells": cells})
+                           "n_assays": len(scored), "cells": cells,
+                           "diagnostics": totals, "per_assay": diag})
     print(f"wrote {args.out} ({len(cells)} cells)")
     return 0
 
 
 def cmd_route(args) -> int:
+    from .router import evaluate_routing
+
     payload = json.loads(Path(args.map).read_text(encoding="utf-8"))
     decision = route(payload["cells"], min_rho=args.min_rho)
-    _write_json(args.out, decision)
     for bucket, (scorer, rho, n) in sorted(decision["decisions"].items()):
         print(f"{bucket:>8} -> {scorer:<8} rho={rho:.3f} n={n}")
+
+    if args.scored:
+        names = args.scorer_names.split(",") if args.scorer_names else [f"s{i}" for i in range(len(args.scored))]
+        scored, lens = {}, {}
+        for name, d in zip(names, args.scored):
+            table = {}
+            for f in Path(d).glob("*.csv"):
+                df = pd.read_csv(f)
+                cols = [c for c in df.columns if c.startswith("score_")]
+                if cols and f"score_{name}" not in df.columns:
+                    df = df.rename(columns={cols[0]: f"score_{name}"})
+                table[f.stem] = df
+            scored[name] = table
+        ref = Path(args.reference)
+        if ref.exists():
+            meta = pd.read_csv(ref)
+            lens = {str(r["DMS_id"]): int(r["seq_len"]) for _, r in meta.iterrows()}
+        report = evaluate_routing(scored, lens, decision["decisions"], top_frac=args.top_frac)
+        decision["risk_coverage"] = report["summary"]
+        decision["per_assay"] = report["per_assay"]
+        print()
+        for k, v in report["summary"].items():
+            print(f"{k:>16}: aurc={v['aurc']}  coverage={v.get('coverage','-')}")
+
+    _write_json(args.out, decision)
+    print(f"\nwrote {args.out}")
     return 0
 
 
@@ -190,6 +228,11 @@ def main(argv=None) -> int:
     p.add_argument("--map", required=True)
     p.add_argument("--min-rho", type=float, default=0.2)
     p.add_argument("--out", default="reports/route.json")
+    p.add_argument("--scored", action="append", default=[],
+                   help="scored dirs, two of them for risk-coverage routing")
+    p.add_argument("--scorer-names", default="", help="comma separated, e.g. esm,small")
+    p.add_argument("--reference", default="data/cache/ProteinGym_reference_file_substitutions.csv")
+    p.add_argument("--top-frac", type=float, default=0.1)
     p.set_defaults(func=cmd_route)
 
     p = sub.add_parser("score", help="score mutants for one sequence")

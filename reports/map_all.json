@@ -55,5 +55,35 @@
    "rho_median_assay": 0.2725,
    "insufficient": false
   }
- ]
+ ],
+ "diagnostics": {
+  "unparseable": 0,
+  "out_of_range": 0,
+  "wt_mismatch": 0,
+  "no_position": 2753,
+  "truncated": 3
+ },
+ "per_assay": {
+  "POLG_HCVJF_Qi_2014": {
+   "unparseable": 0,
+   "out_of_range": 0,
+   "wt_mismatch": 0,
+   "no_position": 1630,
+   "truncated": true
+  },
+  "SCN5A_HUMAN_Glazer_2019": {
+   "unparseable": 0,
+   "out_of_range": 0,
+   "wt_mismatch": 0,
+   "no_position": 224,
+   "truncated": true
+  },
+  "UBE4B_MOUSE_Starita_2013": {
+   "unparseable": 0,
+   "out_of_range": 0,
+   "wt_mismatch": 0,
+   "no_position": 899,
+   "truncated": true
+  }
+ }
 }

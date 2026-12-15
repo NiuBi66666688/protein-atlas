@@ -8,6 +8,10 @@ from pathlib import Path
 
 import pandas as pd
 
+class DataUnavailable(RuntimeError):
+    """Raised when a file is neither cached nor downloadable."""
+
+
 HF_BASE = "https://hf-mirror.com/datasets/OATML-Markslab/ProteinGym/resolve/main"
 REF_NAME = "ProteinGym_reference_file_substitutions.csv"
 
@@ -23,8 +27,11 @@ def _opener():
 def _get(url: str, dest: Path, timeout: int = 120) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "proteinatlas/0.1"})
-    with _opener().open(req, timeout=timeout) as r, open(dest, "wb") as fh:
-        fh.write(r.read())
+    try:
+        with _opener().open(req, timeout=timeout) as r, open(dest, "wb") as fh:
+            fh.write(r.read())
+    except Exception as exc:  # network down and nothing cached
+        raise DataUnavailable(f"{url}: {exc}") from exc
     return dest
 
 

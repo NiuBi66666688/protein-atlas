@@ -1,14 +1,15 @@
-"""Build the reliability map and route mutants to a scorer (or abstain)."""
+"""Build the reliability map and evaluate scorer routing with risk-coverage."""
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
 from .buckets import bucket_of, length_bucket
-from .metrics import risk_coverage, spearman_with_ci
+from .metrics import risk_coverage_from_scores, spearman_with_ci
 
 MIN_N = 30
 MIN_RHO = 0.2
+MIN_MUTANTS_FOR_AURC = 50
 
 
 def _vector_buckets(df: pd.DataFrame, seq_len: int, by: str) -> pd.Series:
@@ -27,22 +28,13 @@ def _vector_buckets(df: pd.DataFrame, seq_len: int, by: str) -> pd.Series:
 
 
 def build_map(scored: dict[str, pd.DataFrame], seq_lens: dict[str, int], by: str = "order"):
-    """Build per-bucket reliability cells.
-
-    Reports the pooled Spearman over all mutants and the median of per-assay
-    Spearman values. Pooled is dominated by the largest assays, so routing uses
-    the median.
-    """
-    import numpy as np
-
+    """Per-bucket cells: pooled rho, per-assay median rho, optional CI."""
     frames = []
     for assay_id, df in scored.items():
-        seq_len = seq_lens[assay_id]
-        b = _vector_buckets(df, seq_len, by)
+        b = _vector_buckets(df.assign(seq_len=seq_lens[assay_id]), seq_lens[assay_id], by)
         for scorer in [c for c in df.columns if c.startswith("score_")]:
             frames.append(pd.DataFrame({
-                "assay": assay_id,
-                "bucket": b.values,
+                "assay": assay_id, "bucket": b.values,
                 "scorer": scorer.replace("score_", ""),
                 "dms": df["DMS_score"].to_numpy(dtype=float),
                 "pred": df[scorer].to_numpy(dtype=float),
@@ -63,9 +55,7 @@ def build_map(scored: dict[str, pd.DataFrame], seq_lens: dict[str, int], by: str
                 per_assay.append(float(rho_a))
         median_rho = float(np.median(per_assay)) if per_assay else float("nan")
         cells.append({
-            "bucket": str(bucket),
-            "scorer": scorer,
-            "n": int(len(g)),
+            "bucket": str(bucket), "scorer": scorer, "n": int(len(g)),
             "n_assays": len(per_assay),
             "rho": round(pooled, 4) if np.isfinite(pooled) else None,
             "ci": [round(lo, 4), round(hi, 4)] if np.isfinite(lo) else None,
@@ -77,49 +67,86 @@ def build_map(scored: dict[str, pd.DataFrame], seq_lens: dict[str, int], by: str
 
 def route(cells: list[dict], min_rho: float = MIN_RHO) -> dict:
     """Pick the best scorer per bucket; abstain when even the best is below min_rho."""
-    best: dict[str, dict] = {}
     def score_of(c):
         v = c.get("rho_median_assay")
         return v if v is not None else c["rho"]
 
+    best: dict[str, dict] = {}
     for c in cells:
         if c["insufficient"] or score_of(c) is None:
             continue
         cur = best.get(c["bucket"])
         if cur is None or score_of(c) > score_of(cur):
             best[c["bucket"]] = c
+
     decisions = {}
     for bucket, c in best.items():
-        s = c.get("rho_median_assay")
-        s = s if s is not None else c["rho"]
+        s = score_of(c)
         decisions[bucket] = ("abstain" if s < min_rho else c["scorer"], s, c["n"])
     return {"min_rho": min_rho, "decisions": decisions}
 
 
-def evaluate_routing(scored: dict[str, pd.DataFrame], seq_lens: dict[str, int],
-                     decisions: dict, by: str = "order") -> dict:
-    """Compare routed confidence against always-using-one-scorer baselines."""
-    per = []
-    for assay_id, df in scored.items():
+def evaluate_routing(scored: dict[str, dict[str, pd.DataFrame]], seq_lens: dict[str, int],
+                     decisions: dict, by: str = "order", top_frac: float = 0.1) -> dict:
+    """Compare routed selection against fixed-scorer baselines using risk-coverage.
+
+    scored: {"esm": {assay: df}, "small": {assay: df}}
+    """
+    scorers = sorted(scored)
+    if len(scorers) != 2:
+        raise ValueError("risk-coverage routing needs exactly two scorers")
+    a, b = scorers
+    common = sorted(set(scored[a]) & set(scored[b]))
+
+    per_assay = []
+    skipped = 0
+    for assay_id in common:
+        da = scored[a][assay_id].dropna(subset=["DMS_score", "score_" + a])
+        db = scored[b][assay_id].dropna(subset=["DMS_score", "score_" + b])
+        m = da.merge(db[["mutant", "score_" + b]], on="mutant")
+        if len(m) < MIN_MUTANTS_FOR_AURC:
+            skipped += 1
+            continue
         seq_len = seq_lens[assay_id]
-        for _, r in df.iterrows():
-            b = bucket_of(seq_len, r["mutant"])[by]
-            dec, rho, _ = decisions.get(b, ("abstain", 0.0, 0))
-            for c in df.columns:
-                if not c.startswith("score_"):
-                    continue
-                scorer = c.replace("score_", "")
-                per.append({"bucket": b, "scorer": scorer, "chosen": scorer == dec,
-                            "conf": float(r[c]), "pred": float(r[c]), "dms": float(r["DMS_score"])})
-    long = pd.DataFrame(per)
-    out = {}
-    for scorer in sorted(long["scorer"].unique()):
-        g = long[long["scorer"] == scorer]
-        rho, lo, hi = spearman_with_ci(g["pred"], g["dms"])
-        out[f"always_{scorer}"] = {"n": int(len(g)), "rho": round(rho, 4)}
-    chosen = long[long["chosen"]]
-    if len(chosen):
-        rho, lo, hi = spearman_with_ci(chosen["pred"], chosen["dms"])
-        out["routed"] = {"n": int(len(chosen)), "rho": round(rho, 4),
-                         "ci": [round(lo, 4), round(hi, 4)] if np.isfinite(lo) else None}
-    return out
+        bucket = _vector_buckets(m, seq_len, by)
+
+        row = {"assay": assay_id, "n": len(m)}
+        for name in (a, b):
+            _, _, aurc = risk_coverage_from_scores(m["score_" + name], m["DMS_score"], top_frac)
+            row[f"aurc_{name}"] = round(aurc, 4)
+
+        # routed: keep only mutants whose bucket maps to a scorer
+        keep = np.zeros(len(m), dtype=bool)
+        picked = np.full(len(m), np.nan)
+        for i, bk in enumerate(bucket.values):
+            dec = decisions.get(bk, ("abstain", 0.0, 0))[0]
+            if dec in (a, b):
+                keep[i] = True
+                picked[i] = m["score_" + dec].iloc[i]
+        row["coverage_routed"] = round(float(keep.mean()), 4)
+        if keep.sum() >= MIN_MUTANTS_FOR_AURC:
+            _, _, aurc_r = risk_coverage_from_scores(picked[keep], m["DMS_score"].to_numpy()[keep], top_frac)
+            row["aurc_routed"] = round(aurc_r, 4)
+        else:
+            row["aurc_routed"] = None
+        per_assay.append(row)
+
+    def mean_of(key):
+        vals = [r[key] for r in per_assay if r.get(key) is not None]
+        return round(float(np.mean(vals)), 4) if vals else None
+
+    return {
+        "top_frac": top_frac,
+        "scorers": scorers,
+        "assays": len(per_assay),
+        "skipped": skipped,
+        "summary": {
+            f"always_{a}": {"aurc": mean_of(f"aurc_{a}")},
+            f"always_{b}": {"aurc": mean_of(f"aurc_{b}")},
+            "routed": {"aurc": mean_of("aurc_routed"),
+                       "coverage": round(float(np.mean([r["coverage_routed"] for r in per_assay])), 4)
+                       if per_assay else None},
+            "random": {"aurc": round(1.0 - top_frac, 4)},
+        },
+        "per_assay": per_assay,
+    }

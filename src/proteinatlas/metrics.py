@@ -36,6 +36,28 @@ def spearman_with_ci(x, y, n_boot: int = 1000, seed: int = 0, min_n: int = 30,
     return rho, float(lo), float(hi)
 
 
+def risk_coverage_from_scores(scores, dms, top_frac: float = 0.1):
+    """Risk-coverage when "correct" means being in the true top-k.
+
+    Confidence is the model score itself: the higher the score, the more we trust
+    the mutant is worth testing. Returns (coverage list, risk list, aurc).
+    """
+    scores = np.asarray(scores, dtype=float)
+    dms = np.asarray(dms, dtype=float)
+    n = len(scores)
+    if n < 10:
+        return [], [], float("nan")
+    k = max(1, int(n * top_frac))
+    threshold = np.sort(dms)[-k]
+    correct = (dms >= threshold).astype(float)
+    order = np.argsort(-scores)
+    acc = correct[order]
+    cov = np.arange(1, n + 1) / n
+    risk = 1.0 - np.cumsum(acc) / np.arange(1, n + 1)
+    aurc = float(np.trapezoid(risk, cov) if hasattr(np, "trapezoid") else np.trapz(risk, cov))
+    return cov.tolist(), risk.tolist(), aurc
+
+
 def risk_coverage(conf, correct):
     """Sort by descending confidence; return (coverage, risk, aurc)."""
     conf = np.asarray(conf, dtype=float)
