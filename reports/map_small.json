@@ -1,0 +1,59 @@
+{
+ "model": "esm2-650m",
+ "by": "order",
+ "n_assays": 84,
+ "cells": [
+  {
+   "bucket": "1",
+   "scorer": "esm",
+   "n": 354065,
+   "n_assays": 84,
+   "rho": -0.0248,
+   "ci": [
+    -0.0284,
+    -0.0009
+   ],
+   "rho_median_assay": 0.2821,
+   "insufficient": false
+  },
+  {
+   "bucket": "2",
+   "scorer": "esm",
+   "n": 689833,
+   "n_assays": 11,
+   "rho": 0.3394,
+   "ci": [
+    0.3379,
+    0.3632
+   ],
+   "rho_median_assay": 0.2306,
+   "insufficient": false
+  },
+  {
+   "bucket": "3-5",
+   "scorer": "esm",
+   "n": 152008,
+   "n_assays": 5,
+   "rho": 0.0644,
+   "ci": [
+    0.054,
+    0.0812
+   ],
+   "rho_median_assay": 0.0727,
+   "insufficient": false
+  },
+  {
+   "bucket": "6+",
+   "scorer": "esm",
+   "n": 422508,
+   "n_assays": 4,
+   "rho": 0.1308,
+   "ci": [
+    0.12,
+    0.1473
+   ],
+   "rho_median_assay": 0.1693,
+   "insufficient": false
+  }
+ ]
+}
