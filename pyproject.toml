@@ -1,0 +1,17 @@
+[project]
+name = "proteinatlas"
+version = "0.1.0"
+description = "Reliability map and router for zero-shot protein fitness predictors"
+requires-python = ">=3.11"
+dependencies = ["numpy", "pandas", "scipy"]
+
+[project.optional-dependencies]
+model = ["torch", "transformers"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

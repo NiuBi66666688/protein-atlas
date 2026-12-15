@@ -1,0 +1,6 @@
+{
+ "assay": "CAPSD_AAV2S_Sinai_substitutions_2021",
+ "seq_len": 735,
+ "model": "esm2-650m",
+ "note": "up to 400 rows per order bucket, sampled from the full scored assay"
+}
