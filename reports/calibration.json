@@ -1,0 +1,13 @@
+{
+ "assays": 84,
+ "folds": 5,
+ "target": "bottom 30% DMS_score is positive",
+ "raw": {
+  "ece": 0.5394,
+  "brier": 0.5209
+ },
+ "calibrated": {
+  "ece": 0.085,
+  "brier": 0.2065
+ }
+}
